@@ -1,0 +1,25 @@
+services:
+  toxiproxy:
+    image: ghcr.io/shopify/toxiproxy:2.12.0
+    command: ["-host=0.0.0.0", "-config=/config/toxiproxy.json"]
+    volumes:
+      - ./toxiproxy.json:/config/toxiproxy.json:ro
+    ports:
+      - "8474:8474"   # control API (toxiproxy-cli)
+      - "18000:18000" # OrarApp (runs on the host, :8000)
+      - "18080:18080" # nginx
+      - "16379:16379" # redis
+      - "15432:15432" # postgres
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  nginx:
+    image: nginx:1.27-alpine
+
+  redis:
+    image: redis:7-alpine
+
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_PASSWORD: test

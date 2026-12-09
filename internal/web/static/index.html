@@ -1,0 +1,587 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Status Dashboard</title>
+<style>
+  :root {
+    color-scheme: light;
+    --bg: #f4f4f1;
+    --surface: #fcfcfb;
+    --text: #0b0b0b;
+    --text-2: #52514e;
+    --text-3: #75746f;
+    --border: rgba(11, 11, 11, 0.10);
+    --grid: #e1e0d9;
+    --accent: #2a78d6;
+    --accent-text: #ffffff;
+    --good: #0ca30c;
+    --critical: #d03b3b;
+    --critical-text: #b42f2f;
+    --bar: #2a78d6;
+    --hover: rgba(11, 11, 11, 0.05);
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 8px 24px rgba(0, 0, 0, 0.06);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      color-scheme: dark;
+      --bg: #121211;
+      --surface: #1a1a19;
+      --text: #f0efec;
+      --text-2: #c3c2b7;
+      --text-3: #9a998f;
+      --border: rgba(255, 255, 255, 0.10);
+      --grid: #2c2c2a;
+      --accent: #3987e5;
+      --critical-text: #f07a7a;
+      --bar: #3987e5;
+      --hover: rgba(255, 255, 255, 0.06);
+      --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 24px rgba(0, 0, 0, 0.3);
+    }
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  main { max-width: 1180px; margin: 0 auto; padding: 32px 24px 64px; }
+
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; margin-bottom: 24px; }
+  header h1 { font-size: 22px; margin: 0; letter-spacing: -0.01em; }
+  .summary { display: flex; align-items: center; gap: 8px; color: var(--text-2); }
+  .spacer { flex: 1; }
+  .meta { color: var(--text-3); font-size: 13px; font-variant-numeric: tabular-nums; }
+
+  button {
+    font: inherit; cursor: pointer; border-radius: 8px; padding: 7px 14px;
+    border: 1px solid var(--border); background: var(--surface); color: var(--text);
+  }
+  button:hover { background: var(--hover); }
+  button.primary { background: var(--accent); border-color: transparent; color: var(--accent-text); }
+  button.primary:hover { filter: brightness(1.08); }
+  button.danger { background: var(--critical); border-color: transparent; color: #fff; }
+  button:disabled { opacity: 0.6; cursor: default; }
+  button.icon { padding: 4px 8px; border: none; background: none; color: var(--text-3); }
+  button.icon:hover { background: var(--hover); color: var(--text); }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 16px; }
+  .card {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+    padding: 16px 18px; box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 10px;
+  }
+  .card-head { display: flex; align-items: flex-start; gap: 8px; }
+  .card-title { flex: 1; min-width: 0; }
+  .card-title h2 { font-size: 16px; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .card-title .addr {
+    color: var(--text-3); font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .actions { display: flex; gap: 2px; }
+
+  .badge {
+    display: inline-flex; align-items: center; gap: 6px; font-weight: 600; font-size: 13px;
+    padding: 2px 10px 2px 8px; border-radius: 999px; border: 1px solid var(--border); white-space: nowrap;
+  }
+  .badge svg { width: 12px; height: 12px; flex: none; }
+
+  .stats { display: flex; gap: 20px; font-variant-numeric: tabular-nums; }
+  .stat .label { color: var(--text-3); font-size: 12px; }
+  .stat .value { font-size: 15px; font-weight: 600; }
+
+  .error {
+    color: var(--critical-text); font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    background: color-mix(in srgb, var(--critical) 8%, transparent); border-radius: 6px; padding: 6px 8px;
+    overflow-wrap: anywhere;
+  }
+
+  .spark-wrap { position: relative; }
+  .spark {
+    display: flex; align-items: flex-end; gap: 2px; height: 40px;
+    border-bottom: 1px solid var(--grid); padding-top: 2px;
+  }
+  .spark .slot { flex: 1; height: 100%; display: flex; align-items: flex-end; cursor: default; }
+  .spark .bar { width: 100%; min-height: 2px; background: var(--bar); border-radius: 2px 2px 0 0; }
+  .spark .bar.fail { background: var(--critical); height: 100%; }
+  .spark .slot:hover .bar { filter: brightness(1.2); }
+  .spark-axis { display: flex; justify-content: space-between; color: var(--text-3); font-size: 11px; margin-top: 4px; }
+
+  .tooltip {
+    position: fixed; pointer-events: none; z-index: 10; background: var(--surface); color: var(--text);
+    border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 12px;
+    box-shadow: var(--shadow); max-width: 280px; font-variant-numeric: tabular-nums; display: none;
+  }
+  .tooltip .t-time { color: var(--text-3); margin-bottom: 2px; }
+
+  .empty {
+    text-align: center; color: var(--text-2); padding: 64px 16px; border: 1px dashed var(--border);
+    border-radius: 12px;
+  }
+
+  dialog {
+    border: 1px solid var(--border); border-radius: 14px; padding: 0; width: min(460px, calc(100vw - 32px));
+    background: var(--surface); color: var(--text); box-shadow: var(--shadow);
+  }
+  dialog::backdrop { background: rgba(0, 0, 0, 0.35); }
+  dialog form { padding: 22px 24px; display: flex; flex-direction: column; gap: 14px; }
+  dialog h3 { margin: 0; font-size: 17px; }
+  label { display: flex; flex-direction: column; gap: 5px; font-weight: 500; font-size: 13px; }
+  .hint { color: var(--text-3); font-weight: 400; font-size: 12px; }
+  input, select {
+    font: inherit; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border);
+    background: var(--bg); color: var(--text);
+  }
+  input.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
+  .row { display: flex; gap: 12px; }
+  .row > * { flex: 1; }
+  .form-error { color: var(--critical-text); font-size: 13px; min-height: 0; }
+  .form-error:empty { display: none; }
+  .buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+  .presets { display: flex; gap: 6px; flex-wrap: wrap; }
+  .presets button { padding: 3px 10px; font-size: 12px; }
+
+  .toast {
+    position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--text);
+    color: var(--bg); padding: 8px 16px; border-radius: 8px; font-size: 13px; opacity: 0;
+    transition: opacity 0.2s; pointer-events: none;
+  }
+  .toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Status Dashboard</h1>
+    <div class="summary" id="summary"></div>
+    <div class="spacer"></div>
+    <div class="meta" id="meta"></div>
+    <button id="run-now" title="Run all checks now">Run now</button>
+    <button id="open-settings">Settings</button>
+    <button class="primary" id="add-target">Add target</button>
+  </header>
+  <div id="grid" class="grid"></div>
+</main>
+
+<div class="tooltip" id="tooltip" role="tooltip"></div>
+<div class="toast" id="toast" role="status"></div>
+
+<dialog id="target-dialog">
+  <form id="target-form" method="dialog">
+    <h3 id="target-dialog-title">Add target</h3>
+    <label>Name
+      <input name="name" required maxlength="64" autocomplete="off">
+    </label>
+    <div class="row">
+      <label>Type
+        <select name="type">
+          <option value="http">HTTP</option>
+          <option value="postgres">Postgres</option>
+          <option value="redis">Redis</option>
+          <option value="ping">Ping</option>
+        </select>
+      </label>
+      <label>Timeout
+        <input name="timeout" required value="2s" class="mono">
+      </label>
+    </div>
+    <label>Address
+      <input name="address" required class="mono" autocomplete="off" spellcheck="false">
+      <span class="hint" id="address-hint"></span>
+    </label>
+    <div class="form-error" id="target-error"></div>
+    <div class="buttons">
+      <button type="button" data-close>Cancel</button>
+      <button type="submit" class="primary" id="target-submit">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="settings-dialog">
+  <form id="settings-form" method="dialog">
+    <h3>Settings</h3>
+    <label>Check interval
+      <input name="interval" required class="mono">
+      <span class="hint">How long to wait between check rounds, e.g. 10s, 1m, 1m30s (1s to 24h).</span>
+    </label>
+    <div class="presets" id="interval-presets"></div>
+    <div class="form-error" id="settings-error"></div>
+    <div class="buttons">
+      <button type="button" data-close>Cancel</button>
+      <button type="submit" class="primary">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="delete-dialog">
+  <form id="delete-form" method="dialog">
+    <h3>Delete target?</h3>
+    <p style="margin:0">“<span id="delete-name"></span>” will be removed from objects.yaml and its history cleared.</p>
+    <div class="form-error" id="delete-error"></div>
+    <div class="buttons">
+      <button type="button" data-close>Cancel</button>
+      <button type="submit" class="danger">Delete</button>
+    </div>
+  </form>
+</dialog>
+
+<script>
+"use strict";
+
+const POLL_MS = 5000;
+const HISTORY_SIZE = 60;
+const ADDRESS_HINTS = {
+  http: ["http://127.0.0.1:8080/", "A URL. Responses with status 500 or above count as down."],
+  postgres: ["postgres://user:password@127.0.0.1:5432/db?sslmode=disable", "A Postgres connection string."],
+  redis: ["127.0.0.1:6379", "host:port. Sends PING and expects PONG."],
+  ping: ["8.8.8.8", "A hostname or IP address. Sends 3 ICMP pings."],
+};
+const ICONS = {
+  up: '<svg viewBox="0 0 12 12"><circle cx="6" cy="6" r="5" fill="var(--good)"/><path d="M3.5 6.2l1.7 1.7 3.3-3.6" fill="none" stroke="#fff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  down: '<svg viewBox="0 0 12 12"><circle cx="6" cy="6" r="5" fill="var(--critical)"/><path d="M4.2 4.2l3.6 3.6M7.8 4.2l-3.6 3.6" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/></svg>',
+  edit: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M10.5 2.5l3 3L6 13H3v-3z"/></svg>',
+  trash: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4"/></svg>',
+  pending: '<svg viewBox="0 0 12 12"><circle cx="6" cy="6" r="4.4" fill="none" stroke="var(--text-3)" stroke-width="1.6" stroke-dasharray="2 2"/></svg>',
+};
+const STATE_LABEL = { up: "Up", down: "Down", pending: "Pending" };
+
+let state = null;       // last /api/status response
+let editing = null;     // name of the target being edited, or null when adding
+let deleting = null;
+
+// --- small helpers ---
+
+function el(tag, attrs = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") node.className = v;
+    else if (k === "html") node.innerHTML = v; // only used with constant ICONS
+    else if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
+    else node.setAttribute(k, v);
+  }
+  for (const c of children) if (c != null) node.append(c);
+  return node;
+}
+
+async function api(method, path, body) {
+  const opts = { method, headers: {} };
+  if (body !== undefined) {
+    opts.headers["Content-Type"] = "application/json";
+    opts.body = JSON.stringify(body);
+  }
+  const res = await fetch(path, opts);
+  if (res.status === 204 || res.status === 202) return null;
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+  return data;
+}
+
+function fmtLatency(ms) {
+  if (ms == null) return "–";
+  if (ms < 1) return `${ms.toFixed(2)} ms`;
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  return `${(ms / 1000).toFixed(2)} s`;
+}
+
+function fmtAgo(iso) {
+  if (!iso) return "never";
+  const s = Math.max(0, Math.round((Date.now() - new Date(iso)) / 1000));
+  if (s < 60) return `${s}s ago`;
+  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+  return `${Math.floor(s / 3600)}h ago`;
+}
+
+function fmtTime(iso) {
+  return new Date(iso).toLocaleTimeString();
+}
+
+let toastTimer;
+function toast(msg) {
+  const t = document.getElementById("toast");
+  t.textContent = msg;
+  t.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove("show"), 2200);
+}
+
+// --- rendering ---
+
+function renderHeader() {
+  const summary = document.getElementById("summary");
+  summary.replaceChildren();
+  const checked = state.targets.filter(t => t.state !== "pending");
+  const down = checked.filter(t => t.state === "down").length;
+  if (state.targets.length === 0) {
+    summary.append("No targets");
+  } else if (checked.length === 0) {
+    summary.append(el("span", { html: ICONS.pending }), "Waiting for first check");
+  } else if (down === 0) {
+    summary.append(el("span", { html: ICONS.up }), `All ${checked.length} up`);
+  } else {
+    summary.append(el("span", { html: ICONS.down }), `${down} of ${checked.length} down`);
+  }
+  renderMeta();
+}
+
+function renderMeta() {
+  if (!state) return;
+  let text = `Every ${state.interval}`;
+  if (state.nextRound) {
+    const s = Math.round((new Date(state.nextRound) - Date.now()) / 1000);
+    text += s > 0 ? ` · next in ${s}s` : " · checking…";
+  }
+  document.getElementById("meta").textContent = text;
+}
+
+function badge(st) {
+  return el("span", { class: "badge" }, el("span", { html: ICONS[st] }), STATE_LABEL[st]);
+}
+
+function stat(label, value) {
+  return el("div", { class: "stat" }, el("div", { class: "label" }, label), el("div", { class: "value" }, value));
+}
+
+function sparkline(t) {
+  const hist = t.history;
+  const upLatencies = hist.filter(h => h.up).map(h => h.latencyMs);
+  const max = Math.max(0.001, ...upLatencies);
+  const spark = el("div", { class: "spark", role: "img",
+    "aria-label": `Latency of the last ${hist.length} checks, ${hist.filter(h => !h.up).length} failed` });
+  // Empty slots on the left so the newest check is always at the right edge.
+  for (let i = hist.length; i < HISTORY_SIZE; i++) spark.append(el("div", { class: "slot" }));
+  for (const h of hist) {
+    const bar = h.up
+      ? el("div", { class: "bar", style: `height:${Math.max(4, (h.latencyMs / max) * 100)}%` })
+      : el("div", { class: "bar fail" });
+    const slot = el("div", { class: "slot" }, bar);
+    slot.addEventListener("mouseenter", e => showTooltip(e, h));
+    slot.addEventListener("mousemove", moveTooltip);
+    slot.addEventListener("mouseleave", hideTooltip);
+    spark.append(slot);
+  }
+  const axis = el("div", { class: "spark-axis" },
+    el("span", {}, hist.length ? fmtTime(hist[0].checked) : ""),
+    el("span", {}, `peak ${fmtLatency(upLatencies.length ? max : null)}`),
+    el("span", {}, "now"));
+  return el("div", { class: "spark-wrap" }, spark, axis);
+}
+
+function card(t) {
+  const last = t.last;
+  const stats = el("div", { class: "stats" },
+    stat("Latency", fmtLatency(last?.latencyMs)),
+    t.type === "http" ? stat("HTTP", last?.status ? String(last.status) : "–") : null,
+    stat("Uptime", t.uptime == null ? "–" : `${Number.isInteger(t.uptime) ? t.uptime : t.uptime.toFixed(1)}%`),
+    stat("Checked", last ? fmtAgo(last.checked) : "never"));
+  stats.lastChild.querySelector(".value").dataset.ago = last?.checked || "";
+
+  return el("article", { class: "card" },
+    el("div", { class: "card-head" },
+      el("div", { class: "card-title" },
+        el("h2", { title: t.name }, t.name),
+        el("div", { class: "addr", title: t.address }, `${t.type} · ${t.address} · timeout ${t.timeout}`)),
+      badge(t.state),
+      el("div", { class: "actions" },
+        el("button", { class: "icon", title: `Edit ${t.name}`, "aria-label": `Edit ${t.name}`, onclick: () => openEdit(t.name), html: ICONS.edit }),
+        el("button", { class: "icon", title: `Delete ${t.name}`, "aria-label": `Delete ${t.name}`, onclick: () => openDelete(t.name), html: ICONS.trash }))),
+    stats,
+    last && !last.up && last.error ? el("div", { class: "error" }, last.error) : null,
+    sparkline(t));
+}
+
+function render() {
+  renderHeader();
+  const grid = document.getElementById("grid");
+  if (state.targets.length === 0) {
+    grid.replaceChildren(el("div", { class: "empty", style: "grid-column:1/-1" },
+      "No targets yet. ", el("button", { class: "primary", onclick: openAdd }, "Add your first target")));
+    return;
+  }
+  hideTooltip();
+  grid.replaceChildren(...state.targets.map(card));
+}
+
+// Ticks the "checked Ns ago" and countdown text between polls.
+function tick() {
+  renderMeta();
+  for (const node of document.querySelectorAll("[data-ago]")) {
+    if (node.dataset.ago) node.textContent = fmtAgo(node.dataset.ago);
+  }
+}
+
+// --- tooltip ---
+
+const tooltip = document.getElementById("tooltip");
+function showTooltip(e, h) {
+  const lines = [el("div", { class: "t-time" }, fmtTime(h.checked)),
+    el("div", {}, el("strong", {}, h.up ? "Up" : "Down"), ` · ${fmtLatency(h.latencyMs)}`, h.status ? ` · HTTP ${h.status}` : "")];
+  if (h.error) lines.push(el("div", { style: "color:var(--critical-text);margin-top:2px" }, h.error));
+  tooltip.replaceChildren(...lines);
+  tooltip.style.display = "block";
+  moveTooltip(e);
+}
+function moveTooltip(e) {
+  const pad = 12, r = tooltip.getBoundingClientRect();
+  let x = e.clientX + pad, y = e.clientY - r.height - pad;
+  if (x + r.width > innerWidth - 8) x = e.clientX - r.width - pad;
+  if (y < 8) y = e.clientY + pad;
+  tooltip.style.left = `${x}px`;
+  tooltip.style.top = `${y}px`;
+}
+function hideTooltip() { tooltip.style.display = "none"; }
+
+// --- data ---
+
+async function refresh() {
+  try {
+    state = await api("GET", "/api/status");
+    render();
+  } catch (err) {
+    document.getElementById("summary").textContent = "Can't reach the server";
+  }
+}
+
+// Polls a few times quickly so results show up soon after a change.
+function refreshSoon() {
+  for (const ms of [300, 1500, 3500]) setTimeout(refresh, ms);
+}
+
+// --- target dialog ---
+
+const targetDialog = document.getElementById("target-dialog");
+const targetForm = document.getElementById("target-form");
+
+function updateAddressHint() {
+  const [placeholder, hint] = ADDRESS_HINTS[targetForm.type.value];
+  targetForm.address.placeholder = placeholder;
+  document.getElementById("address-hint").textContent = hint;
+}
+targetForm.type.addEventListener("change", updateAddressHint);
+
+function openAdd() {
+  editing = null;
+  targetForm.reset();
+  document.getElementById("target-dialog-title").textContent = "Add target";
+  document.getElementById("target-submit").textContent = "Add";
+  document.getElementById("target-error").textContent = "";
+  updateAddressHint();
+  targetDialog.showModal();
+}
+
+async function openEdit(name) {
+  // /api/targets has the full address (status hides passwords).
+  let targets;
+  try { targets = await api("GET", "/api/targets"); } catch (err) { toast(err.message); return; }
+  const t = targets.find(x => x.name === name);
+  if (!t) { toast("That target no longer exists"); refresh(); return; }
+  editing = name;
+  targetForm.name.value = t.name;
+  targetForm.type.value = t.type;
+  targetForm.address.value = t.address;
+  targetForm.timeout.value = t.timeout;
+  document.getElementById("target-dialog-title").textContent = `Edit ${t.name}`;
+  document.getElementById("target-submit").textContent = "Save";
+  document.getElementById("target-error").textContent = "";
+  updateAddressHint();
+  targetDialog.showModal();
+}
+
+targetForm.addEventListener("submit", async e => {
+  e.preventDefault();
+  const body = {
+    name: targetForm.name.value,
+    type: targetForm.type.value,
+    address: targetForm.address.value,
+    timeout: targetForm.timeout.value,
+  };
+  const submit = document.getElementById("target-submit");
+  submit.disabled = true;
+  try {
+    if (editing === null) await api("POST", "/api/targets", body);
+    else await api("PUT", `/api/targets/${encodeURIComponent(editing)}`, body);
+    targetDialog.close();
+    toast(editing === null ? `Added ${body.name}` : `Saved ${body.name}`);
+    refresh();
+    refreshSoon();
+  } catch (err) {
+    document.getElementById("target-error").textContent = err.message;
+  } finally {
+    submit.disabled = false;
+  }
+});
+
+// --- delete dialog ---
+
+const deleteDialog = document.getElementById("delete-dialog");
+function openDelete(name) {
+  deleting = name;
+  document.getElementById("delete-name").textContent = name;
+  document.getElementById("delete-error").textContent = "";
+  deleteDialog.showModal();
+}
+document.getElementById("delete-form").addEventListener("submit", async e => {
+  e.preventDefault();
+  try {
+    await api("DELETE", `/api/targets/${encodeURIComponent(deleting)}`);
+    deleteDialog.close();
+    toast(`Deleted ${deleting}`);
+    refresh();
+  } catch (err) {
+    document.getElementById("delete-error").textContent = err.message;
+  }
+});
+
+// --- settings dialog ---
+
+const settingsDialog = document.getElementById("settings-dialog");
+const settingsForm = document.getElementById("settings-form");
+const presets = document.getElementById("interval-presets");
+for (const p of ["5s", "10s", "20s", "30s", "1m", "5m"]) {
+  presets.append(el("button", { type: "button", onclick: () => { settingsForm.interval.value = p; } }, p));
+}
+
+document.getElementById("open-settings").addEventListener("click", async () => {
+  document.getElementById("settings-error").textContent = "";
+  try {
+    const s = await api("GET", "/api/settings");
+    settingsForm.interval.value = s.interval;
+  } catch (err) { toast(err.message); return; }
+  settingsDialog.showModal();
+});
+
+settingsForm.addEventListener("submit", async e => {
+  e.preventDefault();
+  try {
+    const s = await api("PUT", "/api/settings", { interval: settingsForm.interval.value.trim() });
+    settingsDialog.close();
+    toast(`Checking every ${s.interval}`);
+    refresh();
+    refreshSoon();
+  } catch (err) {
+    document.getElementById("settings-error").textContent = err.message;
+  }
+});
+
+// --- misc wiring ---
+
+for (const btn of document.querySelectorAll("[data-close]")) {
+  btn.addEventListener("click", () => btn.closest("dialog").close());
+}
+document.getElementById("add-target").addEventListener("click", openAdd);
+document.getElementById("run-now").addEventListener("click", async () => {
+  try {
+    await api("POST", "/api/run", {});
+    toast("Running checks…");
+    refreshSoon();
+  } catch (err) { toast(err.message); }
+});
+
+refresh();
+setInterval(refresh, POLL_MS);
+setInterval(tick, 1000);
+</script>
+</body>
+</html>

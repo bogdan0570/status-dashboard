@@ -1,0 +1,21 @@
+targets:
+  - name: OrarApp
+    type: http
+    address: http://127.0.0.1:18000/
+    timeout: 2s
+  - name: Nginx
+    type: http
+    address: http://127.0.0.1:18080/
+    timeout: 2s
+  - name: Postgres
+    type: postgres
+    address: postgres://postgres:test@127.0.0.1:15432/postgres?sslmode=disable
+    timeout: 3s
+  - name: Redis
+    type: redis
+    address: 127.0.0.1:16379
+    timeout: 2s
+  - name: Google DNS
+    type: ping
+    address: 8.8.8.8
+    timeout: 2s
