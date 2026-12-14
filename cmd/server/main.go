@@ -22,10 +22,10 @@ import (
 	probing "github.com/prometheus-community/pro-bing"
 )
 
-// The dashboard only listens on loopback: its API can edit the config.
 const listenAddr = "127.0.0.1:8080"
 
 func main() {
+
 	cfg, err := configstore.Load("internal/config/objects.yaml", "internal/config/config.yaml")
 	if err != nil {
 		log.Fatal(err)
@@ -55,28 +55,28 @@ func main() {
 	srv.Shutdown(shutdownCtx)
 }
 
-// runChecks checks every target, waits for the configured interval, and
-// repeats until ctx is cancelled. A wake-up from the dashboard (run now, a
-// changed target or interval) starts the next round right away.
 func runChecks(ctx context.Context, cfg *configstore.Store, results *store.Store) {
 	for {
 		targets := cfg.Targets()
 		for _, r := range checkAll(ctx, targets) {
-			results.Record(r.Target.Name, store.Entry{
-				Up:      r.Err == nil,
-				Status:  r.Status,
-				Latency: r.Latency,
-				Err:     errString(r.Err),
-				Checked: r.Checked,
-			})
+			sent := false
 			switch {
 			case r.Err != nil:
+				sent = SendMessage(fmt.Sprintf("%-10s DOWN  %v\n", r.Target.Name, r.Err), results.History(r.Target.Name), true)
 				fmt.Printf("%-10s DOWN  %v\n", r.Target.Name, r.Err)
 			case r.Status != 0: // only HTTP checks have a status code
 				fmt.Printf("%-10s UP    %d  %v\n", r.Target.Name, r.Status, r.Latency)
 			default:
 				fmt.Printf("%-10s UP    %v\n", r.Target.Name, r.Latency)
 			}
+			results.Record(r.Target.Name, store.Entry{
+				Up:          r.Err == nil,
+				Status:      r.Status,
+				Latency:     r.Latency,
+				Err:         errString(r.Err),
+				Checked:     r.Checked,
+				MessageSent: sent,
+			})
 		}
 		fmt.Println()
 
@@ -110,7 +110,6 @@ func errString(err error) string {
 	return err.Error()
 }
 
-// makeCheck runs the right check for the target's type and times it.
 func makeCheck(ctx context.Context, t schemas.Target) Result {
 	ctx, cancel := context.WithTimeout(ctx, t.Timeout)
 	defer cancel()
@@ -135,11 +134,9 @@ func makeCheck(ctx context.Context, t schemas.Target) Result {
 	return r
 }
 
-// One shared client: safe for concurrent use and reuses connections.
-// The timeout comes from ctx, so no Client.Timeout is needed.
+// One shared client
 var httpClient = &http.Client{}
 
-// checkHTTP sends a GET and returns the status code.
 func checkHTTP(ctx context.Context, url string) (int, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -150,16 +147,13 @@ func checkHTTP(ctx context.Context, url string) (int, error) {
 		return 0, err
 	}
 	defer resp.Body.Close()
-	io.Copy(io.Discard, resp.Body) // drain so the connection can be reused
+	io.Copy(io.Discard, resp.Body)
 	if resp.StatusCode >= 500 {
 		return resp.StatusCode, fmt.Errorf("server error: %s", resp.Status)
 	}
 	return resp.StatusCode, nil
 }
 
-// checkRedis sends PING over raw TCP and expects "+PONG".
-// Just opening a TCP connection is not enough: behind toxiproxy the
-// port is always open, even when Redis itself is stopped.
 func checkRedis(ctx context.Context, addr string) error {
 	var d net.Dialer
 	conn, err := d.DialContext(ctx, "tcp", addr)
@@ -186,7 +180,6 @@ func checkRedis(ctx context.Context, addr string) error {
 	return nil
 }
 
-// checkPostgres connects (which includes logging in) and pings the server.
 func checkPostgres(ctx context.Context, dsn string) error {
 	conn, err := pgx.Connect(ctx, dsn)
 	if err != nil {
