@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/bogdan0570/status-dashboard/internal/alerts"
 	"github.com/bogdan0570/status-dashboard/internal/configstore"
 	"github.com/bogdan0570/status-dashboard/internal/schemas"
 	"github.com/bogdan0570/status-dashboard/internal/store"
@@ -48,21 +49,31 @@ func main() {
 		}
 	}()
 
-	runChecks(ctx, cfg, results)
+	var messager *Messager
+	if url := os.Getenv("DISCORD_WEBHOOK_URL"); url != "" {
+		messager = NewMessager(url)
+		go messager.Run(ctx)
+	} else {
+		log.Printf("DISCORD_WEBHOOK_URL nu e setat, alertele pe Discord sunt oprite")
+	}
+	alerter := alerts.New(3)
+
+	runChecks(ctx, cfg, results, alerter, messager)
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	srv.Shutdown(shutdownCtx)
 }
 
-func runChecks(ctx context.Context, cfg *configstore.Store, results *store.Store) {
+func runChecks(ctx context.Context, cfg *configstore.Store, results *store.Store, alerter *alerts.Alerter, messager *Messager) {
 	for {
 		targets := cfg.Targets()
 		for _, r := range checkAll(ctx, targets) {
-			sent := false
+			if ev := alerter.Observe(r.Target.Name, r.Err == nil, errString(r.Err), r.Checked); ev != nil && messager != nil {
+				messager.Notify(*ev)
+			}
 			switch {
 			case r.Err != nil:
-				sent = SendMessage(fmt.Sprintf("%-10s DOWN  %v\n", r.Target.Name, r.Err), results.History(r.Target.Name), true)
 				fmt.Printf("%-10s DOWN  %v\n", r.Target.Name, r.Err)
 			case r.Status != 0: // only HTTP checks have a status code
 				fmt.Printf("%-10s UP    %d  %v\n", r.Target.Name, r.Status, r.Latency)
@@ -70,12 +81,11 @@ func runChecks(ctx context.Context, cfg *configstore.Store, results *store.Store
 				fmt.Printf("%-10s UP    %v\n", r.Target.Name, r.Latency)
 			}
 			results.Record(r.Target.Name, store.Entry{
-				Up:          r.Err == nil,
-				Status:      r.Status,
-				Latency:     r.Latency,
-				Err:         errString(r.Err),
-				Checked:     r.Checked,
-				MessageSent: sent,
+				Up:      r.Err == nil,
+				Status:  r.Status,
+				Latency: r.Latency,
+				Err:     errString(r.Err),
+				Checked: r.Checked,
 			})
 		}
 		fmt.Println()

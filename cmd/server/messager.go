@@ -2,60 +2,82 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
+	"time"
 
-	"github.com/bogdan0570/status-dashboard/internal/store"
+	"github.com/bogdan0570/status-dashboard/internal/alerts"
 )
 
-const webHook = "--"
+type Messager struct {
+	events  chan alerts.Event
+	client  *http.Client
+	webhook string
+}
+
+func NewMessager(url string) *Messager {
+	return &Messager{events: make(chan alerts.Event, 100), client: &http.Client{Timeout: 5 * time.Second}, webhook: url}
+}
+
+func (m *Messager) Notify(ev alerts.Event) {
+	select {
+	case m.events <- ev:
+	default:
+		log.Printf("Chain-ul de notificari este plin, pentru %s nu va fi trimis nici o notificare", ev.Target)
+	}
+}
+
+func (m *Messager) Run(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case ev := <-m.events:
+			if err := m.send(ctx, ev); err != nil {
+				log.Printf("Eroare la trimitere notificare pentru %s: %v", ev.Target, err)
+			}
+		}
+	}
+}
 
 type Payload struct {
 	Content string `json:"content,omitempty"`
 }
 
-func SendMessage(message string, history []store.Entry, isDown bool) bool {
-
-	if !checkIfSent(history, isDown) {
-		return false
+func (m *Messager) send(ctx context.Context, ev alerts.Event) error {
+	mesaj := ""
+	if ev.Down {
+		mesaj = fmt.Sprintf("🔴 **%s** a picat la %s.\nMesaj eroare: %s",
+			ev.Target, ev.DownSince.Format("15:04:05"), ev.Err)
+	} else {
+		mesaj = fmt.Sprintf("🟢 **%s** si-a revenit la %s.\nA fost picat %s (de la %s).",
+			ev.Target, ev.At.Format("15:04:05"),
+			ev.At.Sub(ev.DownSince).Round(time.Second), ev.DownSince.Format("15:04:05"))
+	}
+	body, err := json.Marshal(Payload{Content: mesaj})
+	if err != nil {
+		return err
 	}
 
-	body, err := json.Marshal(Payload{Content: message})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, m.webhook, bytes.NewReader(body))
 	if err != nil {
-		log.Fatal(err)
-		return false
+		return err
 	}
-
-	resp, err := http.Post(webHook, "application/json", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := m.client.Do(req)
 	if err != nil {
-		log.Fatal(err)
-		return false
+		return err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusNoContent {
 		log.Println("Message sent succesfully")
-		return true
+		return nil
 	} else {
 		log.Printf("Failed : %s", resp.Status)
-		return false
+		return fmt.Errorf("discord a raspuns %s", resp.Status)
 	}
-}
-
-func checkIfSent(history []store.Entry, isDown bool) bool {
-	any := false
-	for i := len(history) - 1; i >= 0; i-- {
-		entry := history[i]
-		if entry.MessageSent {
-			any = true
-		}
-		if isDown && (entry.Up && entry.MessageSent) {
-			return true //Mesaj ca e bine a fost trimis deci se poate de trimis mesaj ca a picat
-		}
-		if !isDown && (!entry.Up && entry.MessageSent) {
-			return true //Mesaj ca e picat a fost trimis deci se poate de trimis mesaj ca acum e bine
-		}
-	}
-	return !any
 }
