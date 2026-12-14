@@ -9,7 +9,7 @@ import (
 	"github.com/bogdan0570/status-dashboard/internal/store"
 )
 
-const webHook = "https://discord.com/api/webhooks/1581678296717066340/WjcAfdrAb2BySZUVKpvaeB8KJbBC2xR_qBuvAFWLsw5pT_N2H4j7Yd3Rvkew-kIyCMYR"
+const webHook = "--"
 
 type Payload struct {
 	Content string `json:"content,omitempty"`
