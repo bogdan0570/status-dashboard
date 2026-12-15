@@ -71,6 +71,8 @@ type targetJSON struct {
 	Type    string `json:"type"`
 	Address string `json:"address"`
 	Timeout string `json:"timeout"`
+	// MaxLatency is optional: "" means no latency alert.
+	MaxLatency string `json:"maxLatency,omitempty"`
 }
 
 type checkJSON struct {
@@ -82,14 +84,16 @@ type checkJSON struct {
 }
 
 type statusTargetJSON struct {
-	Name    string      `json:"name"`
-	Type    string      `json:"type"`
-	Address string      `json:"address"` // password removed
-	Timeout string      `json:"timeout"`
-	State   string      `json:"state"` // up, down or pending
-	Last    *checkJSON  `json:"last,omitempty"`
-	Uptime  *float64    `json:"uptime,omitempty"` // percent over History
-	History []checkJSON `json:"history"`
+	Name         string      `json:"name"`
+	Type         string      `json:"type"`
+	Address      string      `json:"address"` // password removed
+	Timeout      string      `json:"timeout"`
+	MaxLatency   string      `json:"maxLatency,omitempty"`
+	MaxLatencyMs float64     `json:"maxLatencyMs,omitempty"` // same limit, for the chart
+	State        string      `json:"state"`                  // up, slow, down or pending
+	Last         *checkJSON  `json:"last,omitempty"`
+	Uptime       *float64    `json:"uptime,omitempty"` // percent over History
+	History      []checkJSON `json:"history"`
 }
 
 type statusJSON struct {
@@ -100,7 +104,16 @@ type statusJSON struct {
 }
 
 func toTargetJSON(t schemas.Target) targetJSON {
-	return targetJSON{Name: t.Name, Type: t.Type, Address: t.Adress, Timeout: t.Timeout.String()}
+	return targetJSON{Name: t.Name, Type: t.Type, Address: t.Adress, Timeout: t.Timeout.String(),
+		MaxLatency: durationOrEmpty(t.MaxLatency)}
+}
+
+// durationOrEmpty formats an optional duration, where 0 means "not set".
+func durationOrEmpty(d time.Duration) string {
+	if d == 0 {
+		return ""
+	}
+	return d.String()
 }
 
 func toCheckJSON(e store.Entry) checkJSON {
@@ -144,12 +157,14 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, t := range s.cfg.Targets() {
 		st := statusTargetJSON{
-			Name:    t.Name,
-			Type:    t.Type,
-			Address: redact(t.Adress),
-			Timeout: t.Timeout.String(),
-			State:   "pending",
-			History: []checkJSON{},
+			Name:         t.Name,
+			Type:         t.Type,
+			Address:      redact(t.Adress),
+			Timeout:      t.Timeout.String(),
+			MaxLatency:   durationOrEmpty(t.MaxLatency),
+			MaxLatencyMs: float64(t.MaxLatency.Microseconds()) / 1000,
+			State:        "pending",
+			History:      []checkJSON{},
 		}
 		hist := s.results.History(t.Name)
 		if len(hist) > 0 {
@@ -164,8 +179,13 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 			st.Last = &lastCheck
 			pct := 100 * float64(up) / float64(len(hist))
 			st.Uptime = &pct
-			st.State = "down"
-			if lastCheck.Up {
+			last := hist[len(hist)-1]
+			switch {
+			case !last.Up:
+				st.State = "down"
+			case t.MaxLatency > 0 && last.Latency >= t.MaxLatency:
+				st.State = "slow"
+			default:
 				st.State = "up"
 			}
 		}
@@ -265,7 +285,15 @@ func readTarget(w http.ResponseWriter, r *http.Request) (schemas.Target, bool) {
 		writeError(w, &configstore.ValidationError{Msg: `timeout must be a duration like "2s" or "500ms"`})
 		return schemas.Target{}, false
 	}
-	return schemas.Target{Name: in.Name, Type: in.Type, Adress: in.Address, Timeout: d}, true
+	var maxLatency time.Duration
+	if in.MaxLatency != "" {
+		maxLatency, err = time.ParseDuration(in.MaxLatency)
+		if err != nil {
+			writeError(w, &configstore.ValidationError{Msg: `maxLatency must be a duration like "200ms", or empty`})
+			return schemas.Target{}, false
+		}
+	}
+	return schemas.Target{Name: in.Name, Type: in.Type, Adress: in.Address, Timeout: d, MaxLatency: maxLatency}, true
 }
 
 // requireJSON insists on a JSON content type. Browsers won't send that

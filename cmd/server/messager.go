@@ -49,13 +49,23 @@ type Payload struct {
 
 func (m *Messager) send(ctx context.Context, ev alerts.Event) error {
 	mesaj := ""
-	if ev.Down {
+	switch ev.Kind {
+	case alerts.Down:
 		mesaj = fmt.Sprintf("🔴 **%s** a picat la %s.\nMesaj eroare: %s",
 			ev.Target, ev.DownSince.Format("15:04:05"), ev.Err)
-	} else {
+	case alerts.Recovered:
 		mesaj = fmt.Sprintf("🟢 **%s** si-a revenit la %s.\nA fost picat %s (de la %s).",
 			ev.Target, ev.At.Format("15:04:05"),
 			ev.At.Sub(ev.DownSince).Round(time.Second), ev.DownSince.Format("15:04:05"))
+	case alerts.Slow:
+		mesaj = fmt.Sprintf("🟠 **%s** raspunde greu de la %s.\nLatenta: %s (limita: %s)",
+			ev.Target, ev.SlowSince.Format("15:04:05"),
+			ev.Latency.Round(time.Millisecond), ev.MaxLatency)
+	case alerts.LatencyOK:
+		mesaj = fmt.Sprintf("🟢 **%s** are din nou latenta buna la %s.\nLatenta: %s (limita: %s), a fost lent %s.",
+			ev.Target, ev.At.Format("15:04:05"),
+			ev.Latency.Round(time.Millisecond), ev.MaxLatency,
+			ev.At.Sub(ev.SlowSince).Round(time.Second))
 	}
 	body, err := json.Marshal(Payload{Content: mesaj})
 	if err != nil {

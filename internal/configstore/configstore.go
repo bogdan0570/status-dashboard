@@ -201,6 +201,13 @@ func Validate(t schemas.Target) error {
 	if t.Timeout <= 0 || t.Timeout > time.Minute {
 		return invalid("timeout must be between 1ms and 1m")
 	}
+	if t.MaxLatency < 0 {
+		return invalid("maxLatency cannot be negative")
+	}
+	if t.MaxLatency > 0 && t.MaxLatency >= t.Timeout {
+		// A check that slow would already have timed out, so the alert could never fire.
+		return invalid("maxLatency must be smaller than the timeout")
+	}
 	if t.Adress == "" {
 		return invalid("address is required")
 	}

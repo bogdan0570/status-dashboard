@@ -17,6 +17,7 @@
     --accent: #2a78d6;
     --accent-text: #ffffff;
     --good: #0ca30c;
+    --warning: #fab219;
     --critical: #d03b3b;
     --critical-text: #b42f2f;
     --bar: #2a78d6;
@@ -107,6 +108,12 @@
   .spark .slot { flex: 1; height: 100%; display: flex; align-items: flex-end; cursor: default; }
   .spark .bar { width: 100%; min-height: 2px; background: var(--bar); border-radius: 2px 2px 0 0; }
   .spark .bar.fail { background: var(--critical); height: 100%; }
+  .spark .bar.slow { background: var(--warning); }
+  .spark { position: relative; }
+  .spark .limit-line {
+    position: absolute; left: 0; right: 0; height: 0; pointer-events: none;
+    border-top: 1px dashed var(--text-3);
+  }
   .spark .slot:hover .bar { filter: brightness(1.2); }
   .spark-axis { display: flex; justify-content: space-between; color: var(--text-3); font-size: 11px; margin-top: 4px; }
 
@@ -187,7 +194,11 @@
       <label>Timeout
         <input name="timeout" required value="2s" class="mono">
       </label>
+      <label>Max latency
+        <input name="maxLatency" class="mono" placeholder="optional, e.g. 200ms">
+      </label>
     </div>
+    <span class="hint" style="margin-top:-6px">Max latency: if checks take this long or longer, a “slow” alert is sent, and an “OK” alert when it gets faster again. Must be under the timeout. Leave empty for no latency alert.</span>
     <label>Address
       <input name="address" required class="mono" autocomplete="off" spellcheck="false">
       <span class="hint" id="address-hint"></span>
@@ -244,9 +255,10 @@ const ICONS = {
   down: '<svg viewBox="0 0 12 12"><circle cx="6" cy="6" r="5" fill="var(--critical)"/><path d="M4.2 4.2l3.6 3.6M7.8 4.2l-3.6 3.6" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/></svg>',
   edit: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M10.5 2.5l3 3L6 13H3v-3z"/></svg>',
   trash: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4"/></svg>',
+  slow: '<svg viewBox="0 0 12 12"><circle cx="6" cy="6" r="5" fill="var(--warning)"/><path d="M6 3.2v3.3l2 1.3" fill="none" stroke="#0b0b0b" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   pending: '<svg viewBox="0 0 12 12"><circle cx="6" cy="6" r="4.4" fill="none" stroke="var(--text-3)" stroke-width="1.6" stroke-dasharray="2 2"/></svg>',
 };
-const STATE_LABEL = { up: "Up", down: "Down", pending: "Pending" };
+const STATE_LABEL = { up: "Up", slow: "Slow", down: "Down", pending: "Pending" };
 
 let state = null;       // last /api/status response
 let editing = null;     // name of the target being edited, or null when adding
@@ -314,14 +326,18 @@ function renderHeader() {
   summary.replaceChildren();
   const checked = state.targets.filter(t => t.state !== "pending");
   const down = checked.filter(t => t.state === "down").length;
+  const slow = checked.filter(t => t.state === "slow").length;
+  const slowText = slow ? ` · ${slow} slow` : "";
   if (state.targets.length === 0) {
     summary.append("No targets");
   } else if (checked.length === 0) {
     summary.append(el("span", { html: ICONS.pending }), "Waiting for first check");
-  } else if (down === 0) {
+  } else if (down === 0 && slow === 0) {
     summary.append(el("span", { html: ICONS.up }), `All ${checked.length} up`);
+  } else if (down === 0) {
+    summary.append(el("span", { html: ICONS.slow }), `All ${checked.length} up${slowText}`);
   } else {
-    summary.append(el("span", { html: ICONS.down }), `${down} of ${checked.length} down`);
+    summary.append(el("span", { html: ICONS.down }), `${down} of ${checked.length} down${slowText}`);
   }
   renderMeta();
 }
@@ -347,14 +363,18 @@ function stat(label, value) {
 function sparkline(t) {
   const hist = t.history;
   const upLatencies = hist.filter(h => h.up).map(h => h.latencyMs);
-  const max = Math.max(0.001, ...upLatencies);
+  const limit = t.maxLatencyMs || 0;
+  // Include the limit in the scale so its line is always visible.
+  const max = Math.max(0.001, limit, ...upLatencies);
   const spark = el("div", { class: "spark", role: "img",
-    "aria-label": `Latency of the last ${hist.length} checks, ${hist.filter(h => !h.up).length} failed` });
+    "aria-label": `Latency of the last ${hist.length} checks, ${hist.filter(h => !h.up).length} failed` +
+      (limit ? `, ${hist.filter(h => h.up && h.latencyMs >= limit).length} over the ${t.maxLatency} limit` : "") });
   // Empty slots on the left so the newest check is always at the right edge.
   for (let i = hist.length; i < HISTORY_SIZE; i++) spark.append(el("div", { class: "slot" }));
   for (const h of hist) {
+    const slowBar = limit && h.latencyMs >= limit ? " slow" : "";
     const bar = h.up
-      ? el("div", { class: "bar", style: `height:${Math.max(4, (h.latencyMs / max) * 100)}%` })
+      ? el("div", { class: "bar" + slowBar, style: `height:${Math.max(4, (h.latencyMs / max) * 100)}%` })
       : el("div", { class: "bar fail" });
     const slot = el("div", { class: "slot" }, bar);
     slot.addEventListener("mouseenter", e => showTooltip(e, h));
@@ -362,9 +382,14 @@ function sparkline(t) {
     slot.addEventListener("mouseleave", hideTooltip);
     spark.append(slot);
   }
+  if (limit) {
+    spark.append(el("div", { class: "limit-line", style: `bottom:${(limit / max) * 100}%`,
+      title: `max latency ${t.maxLatency}` }));
+  }
   const axis = el("div", { class: "spark-axis" },
     el("span", {}, hist.length ? fmtTime(hist[0].checked) : ""),
-    el("span", {}, `peak ${fmtLatency(upLatencies.length ? max : null)}`),
+    el("span", {}, `peak ${fmtLatency(upLatencies.length ? Math.max(...upLatencies) : null)}` +
+      (limit ? ` · limit ${fmtLatency(limit)}` : "")),
     el("span", {}, "now"));
   return el("div", { class: "spark-wrap" }, spark, axis);
 }
@@ -382,7 +407,7 @@ function card(t) {
     el("div", { class: "card-head" },
       el("div", { class: "card-title" },
         el("h2", { title: t.name }, t.name),
-        el("div", { class: "addr", title: t.address }, `${t.type} · ${t.address} · timeout ${t.timeout}`)),
+        el("div", { class: "addr", title: t.address }, `${t.type} · ${t.address} · timeout ${t.timeout}` + (t.maxLatency ? ` · max latency ${t.maxLatency}` : ""))),
       badge(t.state),
       el("div", { class: "actions" },
         el("button", { class: "icon", title: `Edit ${t.name}`, "aria-label": `Edit ${t.name}`, onclick: () => openEdit(t.name), html: ICONS.edit }),
@@ -482,6 +507,7 @@ async function openEdit(name) {
   targetForm.type.value = t.type;
   targetForm.address.value = t.address;
   targetForm.timeout.value = t.timeout;
+  targetForm.maxLatency.value = t.maxLatency || "";
   document.getElementById("target-dialog-title").textContent = `Edit ${t.name}`;
   document.getElementById("target-submit").textContent = "Save";
   document.getElementById("target-error").textContent = "";
@@ -496,6 +522,7 @@ targetForm.addEventListener("submit", async e => {
     type: targetForm.type.value,
     address: targetForm.address.value,
     timeout: targetForm.timeout.value,
+    maxLatency: targetForm.maxLatency.value.trim(),
   };
   const submit = document.getElementById("target-submit");
   submit.disabled = true;

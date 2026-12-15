@@ -69,8 +69,17 @@ func runChecks(ctx context.Context, cfg *configstore.Store, results *store.Store
 	for {
 		targets := cfg.Targets()
 		for _, r := range checkAll(ctx, targets) {
-			if ev := alerter.Observe(r.Target.Name, r.Err == nil, errString(r.Err), r.Checked); ev != nil && messager != nil {
-				messager.Notify(*ev)
+			events := alerter.Observe(r.Target.Name, alerts.Result{
+				Up:         r.Err == nil,
+				Err:        errString(r.Err),
+				Latency:    r.Latency,
+				MaxLatency: r.Target.MaxLatency,
+				At:         r.Checked,
+			})
+			if messager != nil {
+				for _, ev := range events {
+					messager.Notify(ev)
+				}
 			}
 			switch {
 			case r.Err != nil:

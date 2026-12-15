@@ -16,4 +16,7 @@ type Target struct {
 	Type    string        `yaml:"type"`
 	Adress  string        `yaml:"address"`
 	Timeout time.Duration `yaml:"timeout"`
+	// MaxLatency is optional (0 = off). When a check takes at least this
+	// long, the target counts as slow and an alert is sent.
+	MaxLatency time.Duration `yaml:"maxLatency,omitempty"`
 }
