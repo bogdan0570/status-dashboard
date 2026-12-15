@@ -11,12 +11,11 @@ const HistorySize = 60
 
 // Entry is one check result.
 type Entry struct {
-	Up          bool
-	Status      int // HTTP status code, 0 for non-HTTP checks
-	Latency     time.Duration
-	Err         string
-	Checked     time.Time
-	MessageSent bool
+	Up      bool
+	Status  int // HTTP status code, 0 for non-HTTP checks
+	Latency time.Duration
+	Err     string
+	Checked time.Time
 }
 
 // Store is safe for concurrent use.

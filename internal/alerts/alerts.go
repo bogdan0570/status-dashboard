@@ -36,7 +36,7 @@ func (a *Alerter) Observe(name string, up bool, errMsg string, at time.Time) *Ev
 			s.downSince = at
 		}
 		s.fails++
-		if s.fails > a.threshold && !s.alertSent { // daca are mai multe failuri decat threshold si nu a fost trimis mesaj
+		if s.fails >= a.threshold && !s.alertSent { // daca are mai multe failuri decat threshold si nu a fost trimis mesaj
 			s.alertSent = true
 			return &Event{Target: name, Down: true, Err: errMsg, DownSince: s.downSince, At: at}
 		}
