@@ -6,11 +6,13 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -22,6 +24,9 @@ import (
 
 // DefaultInterval is used when config.yaml has no interval.
 const DefaultInterval = 20 * time.Second
+
+// DefaultTimeout is used for a target in objects.yaml that has no timeout.
+const DefaultTimeout = 5 * time.Second
 
 var (
 	ErrNotFound = errors.New("target not found")
@@ -48,8 +53,10 @@ type Store struct {
 	targetsPath  string
 	settingsPath string
 
-	// wake is signalled when the check loop should run a round right away.
+	// wake is signalled when every target should be checked right away.
 	wake chan struct{}
+	// changed is signalled when the targets or the interval change.
+	changed chan struct{}
 }
 
 // Load reads the targets file and the settings file.
@@ -65,12 +72,20 @@ func Load(targetsPath, settingsPath string) (*Store, error) {
 	if settings.Interval <= 0 {
 		settings.Interval = DefaultInterval
 	}
+	// Without a timeout every check would fail at once, so use a default.
+	for i := range cfg.Targets {
+		if cfg.Targets[i].Timeout <= 0 {
+			log.Printf("target %q has no timeout, using %s", cfg.Targets[i].Name, DefaultTimeout)
+			cfg.Targets[i].Timeout = DefaultTimeout
+		}
+	}
 	return &Store{
 		targets:      cfg.Targets,
 		settings:     settings,
 		targetsPath:  targetsPath,
 		settingsPath: settingsPath,
 		wake:         make(chan struct{}, 1),
+		changed:      make(chan struct{}, 1),
 	}, nil
 }
 
@@ -88,14 +103,23 @@ func (s *Store) Interval() time.Duration {
 	return s.settings.Interval
 }
 
-// Wake returns a channel that receives when a check round should start now.
+// Wake returns a channel that receives when every target should be checked now.
 func (s *Store) Wake() <-chan struct{} { return s.wake }
 
-// RunNow asks the check loop to start a round right away.
-func (s *Store) RunNow() {
+// Changed returns a channel that receives when the targets or the interval change.
+func (s *Store) Changed() <-chan struct{} { return s.changed }
+
+// RunNow asks for every target to be checked right away.
+func (s *Store) RunNow() { signal(s.wake) }
+
+func (s *Store) notifyChanged() { signal(s.changed) }
+
+// signal sends on a 1-buffered channel without blocking; if a signal is
+// already pending, one is enough.
+func signal(c chan struct{}) {
 	select {
-	case s.wake <- struct{}{}:
-	default: // a wake-up is already pending
+	case c <- struct{}{}:
+	default:
 	}
 }
 
@@ -113,7 +137,7 @@ func (s *Store) Add(t schemas.Target) error {
 	if err := s.saveTargets(append(slices.Clone(s.targets), t)); err != nil {
 		return err
 	}
-	s.RunNow()
+	s.notifyChanged()
 	return nil
 }
 
@@ -137,7 +161,7 @@ func (s *Store) Update(name string, t schemas.Target) error {
 	if err := s.saveTargets(next); err != nil {
 		return err
 	}
-	s.RunNow()
+	s.notifyChanged()
 	return nil
 }
 
@@ -149,7 +173,11 @@ func (s *Store) Delete(name string) error {
 	if i < 0 {
 		return ErrNotFound
 	}
-	return s.saveTargets(slices.Delete(slices.Clone(s.targets), i, i+1))
+	if err := s.saveTargets(slices.Delete(slices.Clone(s.targets), i, i+1)); err != nil {
+		return err
+	}
+	s.notifyChanged()
+	return nil
 }
 
 // SetInterval changes the time between check rounds.
@@ -165,7 +193,7 @@ func (s *Store) SetInterval(d time.Duration) error {
 		return err
 	}
 	s.settings = next
-	s.RunNow() // restart the wait with the new interval
+	s.notifyChanged() // waiting checks reschedule with the new interval
 	return nil
 }
 
@@ -187,6 +215,7 @@ func normalize(t schemas.Target) schemas.Target {
 	t.Name = strings.TrimSpace(t.Name)
 	t.Type = strings.TrimSpace(strings.ToLower(t.Type))
 	t.Adress = strings.TrimSpace(t.Adress)
+	t.ExpectStatus = strings.TrimSpace(t.ExpectStatus)
 	return t
 }
 
@@ -211,11 +240,20 @@ func Validate(t schemas.Target) error {
 	if t.Adress == "" {
 		return invalid("address is required")
 	}
+	if t.Type != "http" && (t.ExpectStatus != "" || t.ExpectText != "") {
+		return invalid("expectStatus and expectText only apply to http targets")
+	}
 	switch t.Type {
 	case "http":
 		u, err := url.Parse(t.Adress)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 			return invalid("http address must be a URL like http://host:port/path")
+		}
+		if _, err := MatchStatus(t.ExpectStatus, 200); err != nil {
+			return invalid("expectStatus: %v", err)
+		}
+		if len(t.ExpectText) > 200 {
+			return invalid("expectText must be at most 200 characters")
 		}
 	case "postgres":
 		if _, err := pgx.ParseConfig(t.Adress); err != nil {
@@ -233,6 +271,49 @@ func Validate(t schemas.Target) error {
 		return invalid("type must be one of %s", strings.Join(Types, ", "))
 	}
 	return nil
+}
+
+// DefaultExpectStatus is used for http targets without expectStatus.
+const DefaultExpectStatus = "200-399"
+
+// MatchStatus reports whether code is allowed by spec, a comma-separated list
+// of codes ("200"), ranges ("200-299") or classes ("2xx"). An empty spec
+// means DefaultExpectStatus. The error says what is wrong with spec.
+func MatchStatus(spec string, code int) (bool, error) {
+	if strings.TrimSpace(spec) == "" {
+		spec = DefaultExpectStatus
+	}
+	match := false
+	for _, part := range strings.Split(spec, ",") {
+		part = strings.ToLower(strings.TrimSpace(part))
+		var lo, hi int
+		switch {
+		case len(part) == 3 && strings.HasSuffix(part, "xx") && part[0] >= '1' && part[0] <= '5':
+			lo = int(part[0]-'0') * 100
+			hi = lo + 99
+		case strings.Contains(part, "-"):
+			a, b, _ := strings.Cut(part, "-")
+			var err1, err2 error
+			lo, err1 = strconv.Atoi(strings.TrimSpace(a))
+			hi, err2 = strconv.Atoi(strings.TrimSpace(b))
+			if err1 != nil || err2 != nil {
+				return false, fmt.Errorf("%q is not a range like 200-299", part)
+			}
+		default:
+			n, err := strconv.Atoi(part)
+			if err != nil {
+				return false, fmt.Errorf("%q is not a status code, range (200-299) or class (2xx)", part)
+			}
+			lo, hi = n, n
+		}
+		if lo < 100 || hi > 599 || lo > hi {
+			return false, fmt.Errorf("%q must be between 100 and 599", part)
+		}
+		if code >= lo && code <= hi {
+			match = true
+		}
+	}
+	return match, nil
 }
 
 func readYAML(path string, v any) error {

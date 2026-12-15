@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -10,7 +11,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"sync"
 	"syscall"
 	"time"
 
@@ -58,68 +58,11 @@ func main() {
 	}
 	alerter := alerts.New(3)
 
-	runChecks(ctx, cfg, results, alerter, messager)
+	NewScheduler(cfg, results, alerter, messager).Run(ctx)
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	srv.Shutdown(shutdownCtx)
-}
-
-func runChecks(ctx context.Context, cfg *configstore.Store, results *store.Store, alerter *alerts.Alerter, messager *Messager) {
-	for {
-		targets := cfg.Targets()
-		for _, r := range checkAll(ctx, targets) {
-			events := alerter.Observe(r.Target.Name, alerts.Result{
-				Up:         r.Err == nil,
-				Err:        errString(r.Err),
-				Latency:    r.Latency,
-				MaxLatency: r.Target.MaxLatency,
-				At:         r.Checked,
-			})
-			if messager != nil {
-				for _, ev := range events {
-					messager.Notify(ev)
-				}
-			}
-			switch {
-			case r.Err != nil:
-				fmt.Printf("%-10s DOWN  %v\n", r.Target.Name, r.Err)
-			case r.Status != 0: // only HTTP checks have a status code
-				fmt.Printf("%-10s UP    %d  %v\n", r.Target.Name, r.Status, r.Latency)
-			default:
-				fmt.Printf("%-10s UP    %v\n", r.Target.Name, r.Latency)
-			}
-			results.Record(r.Target.Name, store.Entry{
-				Up:      r.Err == nil,
-				Status:  r.Status,
-				Latency: r.Latency,
-				Err:     errString(r.Err),
-				Checked: r.Checked,
-			})
-		}
-		fmt.Println()
-
-		// A target deleted or renamed during the round must not come back.
-		names := make([]string, 0, len(targets))
-		for _, t := range cfg.Targets() {
-			names = append(names, t.Name)
-		}
-		results.Keep(names)
-
-		interval := cfg.Interval()
-		now := time.Now()
-		results.SetRounds(now, now.Add(interval))
-
-		timer := time.NewTimer(interval)
-		select {
-		case <-ctx.Done(): // Ctrl+C
-			timer.Stop()
-			return
-		case <-cfg.Wake():
-			timer.Stop()
-		case <-timer.C:
-		}
-	}
 }
 
 func errString(err error) string {
@@ -138,13 +81,16 @@ func makeCheck(ctx context.Context, t schemas.Target) Result {
 
 	switch t.Type {
 	case "http":
-		r.Status, r.Err = checkHTTP(ctx, t.Adress)
+		r.Status, r.Err = checkHTTP(ctx, t)
 	case "redis":
 		r.Err = checkRedis(ctx, t.Adress)
 	case "postgres":
 		r.Err = checkPostgres(ctx, t.Adress)
 	case "ping":
-		r.Err = checkPing(ctx, t.Adress)
+		var rtt time.Duration
+		rtt, r.Loss, r.Err = checkPing(ctx, t.Adress)
+		r.Latency = rtt
+		return r // ping latency is the round-trip time, not how long the check took
 	default:
 		r.Err = fmt.Errorf("unknown target type %q", t.Type)
 	}
@@ -153,11 +99,15 @@ func makeCheck(ctx context.Context, t schemas.Target) Result {
 	return r
 }
 
-// One shared client
+// 1 Client comun
 var httpClient = &http.Client{}
 
-func checkHTTP(ctx context.Context, url string) (int, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+// maxBody caps how much of a response is read, so a huge page can't use up memory.
+const maxBody = 1 << 20 // 1 MiB
+
+// checkHTTP sends a GET and checks the status code against t.ExpectStatus
+func checkHTTP(ctx context.Context, t schemas.Target) (int, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, t.Adress, nil)
 	if err != nil {
 		return 0, err
 	}
@@ -166,9 +116,25 @@ func checkHTTP(ctx context.Context, url string) (int, error) {
 		return 0, err
 	}
 	defer resp.Body.Close()
-	io.Copy(io.Discard, resp.Body)
-	if resp.StatusCode >= 500 {
-		return resp.StatusCode, fmt.Errorf("server error: %s", resp.Status)
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))
+	if err != nil {
+		return resp.StatusCode, fmt.Errorf("reading response: %w", err)
+	}
+
+	ok, err := configstore.MatchStatus(t.ExpectStatus, resp.StatusCode)
+	if err != nil {
+		return resp.StatusCode, err
+	}
+	if !ok {
+		expected := t.ExpectStatus
+		if expected == "" {
+			expected = configstore.DefaultExpectStatus
+		}
+		return resp.StatusCode, fmt.Errorf("unexpected status %s (expected %s)", resp.Status, expected)
+	}
+	if t.ExpectText != "" && !bytes.Contains(body, []byte(t.ExpectText)) {
+		return resp.StatusCode, fmt.Errorf("response does not contain %q", t.ExpectText)
 	}
 	return resp.StatusCode, nil
 }
@@ -208,40 +174,32 @@ func checkPostgres(ctx context.Context, dsn string) error {
 	return conn.Ping(ctx)
 }
 
-func checkPing(ctx context.Context, host string) error {
+// checkPing trimite 3 ICMP echo requests.DOWN -> no reply
+func checkPing(ctx context.Context, host string) (time.Duration, float64, error) {
 	p, err := probing.NewPinger(host)
 	if err != nil {
-		return err
+		return 0, 100, err
 	}
 	p.Count = 3
 	p.Interval = 200 * time.Millisecond
+	// Dupa 1 sec nu mai astept packetul
+	p.Timeout = time.Duration(p.Count-1)*p.Interval + time.Second
 	p.SetPrivileged(false)
-	if err := p.RunWithContext(ctx); err != nil {
-		return err
+	if err := p.RunWithContext(ctx); err != nil && ctx.Err() == nil {
+		return 0, 100, err
 	}
-	s := p.Statistics()
-	if s.PacketsRecv == 0 {
-		return fmt.Errorf("no response from %s (%d sent)", host, s.PacketsSent)
+	st := p.Statistics()
+	if st.PacketsRecv == 0 {
+		return 0, 100, fmt.Errorf("no response from %s (%d sent)", host, st.PacketsSent)
 	}
-	return nil
-}
-
-func checkAll(ctx context.Context, targets []schemas.Target) []Result {
-	results := make([]Result, len(targets))
-	var wg sync.WaitGroup
-	for i, t := range targets {
-		wg.Go(func() {
-			results[i] = makeCheck(ctx, t)
-		})
-	}
-	wg.Wait()
-	return results
+	return st.AvgRtt, st.PacketLoss, nil
 }
 
 type Result struct {
 	Target  schemas.Target
 	Status  int
 	Latency time.Duration
+	Loss    float64 //procent pachete pierdute
 	Err     error
 	Checked time.Time
 }

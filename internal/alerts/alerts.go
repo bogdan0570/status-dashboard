@@ -1,15 +1,17 @@
 package alerts
 
-import "time"
+import (
+	"sync"
+	"time"
+)
 
-// Kind says what happened to a target.
 type Kind int
 
 const (
-	Down      Kind = iota // the target stopped answering
-	Recovered             // the target answers again after a Down alert
-	Slow                  // the latency reached the target's maxLatency
-	LatencyOK             // the latency is under maxLatency again after a Slow alert
+	Down Kind = iota
+	Recovered
+	Slow
+	LatencyOK
 )
 
 type state struct {
@@ -17,8 +19,8 @@ type state struct {
 	alertSent bool
 	downSince time.Time
 
-	slowCount int  // slow checks in a row
-	slowSent  bool // a Slow alert was sent and not yet followed by LatencyOK
+	slowCount int
+	slowSent  bool
 	slowSince time.Time
 }
 
@@ -29,12 +31,11 @@ type Event struct {
 	DownSince time.Time
 	At        time.Time
 
-	Latency    time.Duration // latency of the check that triggered the event
-	MaxLatency time.Duration // the target's latency limit
+	Latency    time.Duration
+	MaxLatency time.Duration
 	SlowSince  time.Time
 }
 
-// Result is one check result, as the Alerter needs it.
 type Result struct {
 	Up         bool
 	Err        string
@@ -44,6 +45,7 @@ type Result struct {
 }
 
 type Alerter struct {
+	mu        sync.Mutex // each target is checked in its own goroutine
 	threshold int
 	states    map[string]*state
 }
@@ -52,8 +54,9 @@ func New(threshold int) *Alerter {
 	return &Alerter{threshold: threshold, states: map[string]*state{}}
 }
 
-// Observe takes one check result and returns the events that should be sent (usually none).
 func (a *Alerter) Observe(name string, r Result) []Event {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	s := a.states[name]
 	if s == nil {
 		s = &state{}
@@ -88,10 +91,6 @@ func (a *Alerter) Observe(name string, r Result) []Event {
 	return events
 }
 
-// observeLatency handles the maxLatency alert for a check that succeeded.
-// Like Down, Slow is only sent after `threshold` slow checks in a row, so a
-// single slow response does not send a message. LatencyOK is sent on the
-// first check under the limit.
 func (a *Alerter) observeLatency(name string, s *state, r Result) *Event {
 	if r.MaxLatency <= 0 {
 		// The limit was removed (or never set): forget any slow state, no message.
@@ -119,4 +118,11 @@ func (a *Alerter) observeLatency(name string, s *state, r Result) *Event {
 			MaxLatency: r.MaxLatency, SlowSince: since}
 	}
 	return nil
+}
+
+// Forget drops the state of a target that was deleted.
+func (a *Alerter) Forget(name string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	delete(a.states, name)
 }

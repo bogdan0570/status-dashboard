@@ -29,8 +29,6 @@ func New(cfg *configstore.Store, results *store.Store) *Server {
 	return &Server{cfg: cfg, results: results}
 }
 
-// Handler returns the routes. It only answers requests addressed to
-// localhost, because the API can edit the config and shows connection strings.
 func (s *Server) Handler() http.Handler {
 	page, _ := fs.Sub(static, "static")
 
@@ -47,9 +45,6 @@ func (s *Server) Handler() http.Handler {
 	return localOnly(mux)
 }
 
-// localOnly rejects requests whose Host is not a loopback name. This blocks
-// DNS-rebinding attacks, where a web page on another site reaches a server on
-// localhost through a hostname it controls.
 func localOnly(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		host, _, err := net.SplitHostPort(r.Host)
@@ -73,14 +68,18 @@ type targetJSON struct {
 	Timeout string `json:"timeout"`
 	// MaxLatency is optional: "" means no latency alert.
 	MaxLatency string `json:"maxLatency,omitempty"`
+	// HTTP only, optional.
+	ExpectStatus string `json:"expectStatus,omitempty"`
+	ExpectText   string `json:"expectText,omitempty"`
 }
 
 type checkJSON struct {
-	Up        bool    `json:"up"`
-	Status    int     `json:"status,omitempty"`
-	LatencyMs float64 `json:"latencyMs"`
-	Error     string  `json:"error,omitempty"`
-	Checked   string  `json:"checked"`
+	Up        bool     `json:"up"`
+	Status    int      `json:"status,omitempty"`
+	LatencyMs float64  `json:"latencyMs"`
+	Loss      *float64 `json:"loss,omitempty"` // ping only: percent of packets lost
+	Error     string   `json:"error,omitempty"`
+	Checked   string   `json:"checked"`
 }
 
 type statusTargetJSON struct {
@@ -90,7 +89,10 @@ type statusTargetJSON struct {
 	Timeout      string      `json:"timeout"`
 	MaxLatency   string      `json:"maxLatency,omitempty"`
 	MaxLatencyMs float64     `json:"maxLatencyMs,omitempty"` // same limit, for the chart
-	State        string      `json:"state"`                  // up, slow, down or pending
+	ExpectStatus string      `json:"expectStatus,omitempty"`
+	ExpectText   string      `json:"expectText,omitempty"`
+	NextCheck    string      `json:"nextCheck,omitempty"`
+	State        string      `json:"state"` // up, slow, down or pending
 	Last         *checkJSON  `json:"last,omitempty"`
 	Uptime       *float64    `json:"uptime,omitempty"` // percent over History
 	History      []checkJSON `json:"history"`
@@ -98,17 +100,15 @@ type statusTargetJSON struct {
 
 type statusJSON struct {
 	Interval  string             `json:"interval"`
-	LastRound string             `json:"lastRound,omitempty"`
-	NextRound string             `json:"nextRound,omitempty"`
+	NextCheck string             `json:"nextCheck,omitempty"` // the earliest next check of any target
 	Targets   []statusTargetJSON `json:"targets"`
 }
 
 func toTargetJSON(t schemas.Target) targetJSON {
 	return targetJSON{Name: t.Name, Type: t.Type, Address: t.Adress, Timeout: t.Timeout.String(),
-		MaxLatency: durationOrEmpty(t.MaxLatency)}
+		MaxLatency: durationOrEmpty(t.MaxLatency), ExpectStatus: t.ExpectStatus, ExpectText: t.ExpectText}
 }
 
-// durationOrEmpty formats an optional duration, where 0 means "not set".
 func durationOrEmpty(d time.Duration) string {
 	if d == 0 {
 		return ""
@@ -116,14 +116,19 @@ func durationOrEmpty(d time.Duration) string {
 	return d.String()
 }
 
-func toCheckJSON(e store.Entry) checkJSON {
-	return checkJSON{
+func toCheckJSON(e store.Entry, isPing bool) checkJSON {
+	c := checkJSON{
 		Up:        e.Up,
 		Status:    e.Status,
 		LatencyMs: float64(e.Latency.Microseconds()) / 1000,
 		Error:     e.Err,
 		Checked:   e.Checked.Format(time.RFC3339),
 	}
+	if isPing {
+		loss := e.Loss
+		c.Loss = &loss
+	}
+	return c
 }
 
 func formatTime(t time.Time) string {
@@ -133,7 +138,6 @@ func formatTime(t time.Time) string {
 	return t.Format(time.RFC3339)
 }
 
-// redact hides the password in URLs such as postgres://user:pass@host/db.
 func redact(addr string) string {
 	u, err := url.Parse(addr)
 	if err != nil || u.User == nil {
@@ -148,14 +152,16 @@ func redact(addr string) string {
 // --- handlers ---
 
 func (s *Server) status(w http.ResponseWriter, r *http.Request) {
-	last, next := s.results.Rounds()
 	out := statusJSON{
-		Interval:  s.cfg.Interval().String(),
-		LastRound: formatTime(last),
-		NextRound: formatTime(next),
-		Targets:   []statusTargetJSON{},
+		Interval: s.cfg.Interval().String(),
+		Targets:  []statusTargetJSON{},
 	}
+	var earliest time.Time
 	for _, t := range s.cfg.Targets() {
+		next := s.results.Next(t.Name)
+		if !next.IsZero() && (earliest.IsZero() || next.Before(earliest)) {
+			earliest = next
+		}
 		st := statusTargetJSON{
 			Name:         t.Name,
 			Type:         t.Type,
@@ -163,6 +169,9 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 			Timeout:      t.Timeout.String(),
 			MaxLatency:   durationOrEmpty(t.MaxLatency),
 			MaxLatencyMs: float64(t.MaxLatency.Microseconds()) / 1000,
+			ExpectStatus: t.ExpectStatus,
+			ExpectText:   t.ExpectText,
+			NextCheck:    formatTime(next),
 			State:        "pending",
 			History:      []checkJSON{},
 		}
@@ -170,7 +179,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		if len(hist) > 0 {
 			up := 0
 			for _, e := range hist {
-				st.History = append(st.History, toCheckJSON(e))
+				st.History = append(st.History, toCheckJSON(e, t.Type == "ping"))
 				if e.Up {
 					up++
 				}
@@ -191,6 +200,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		}
 		out.Targets = append(out.Targets, st)
 	}
+	out.NextCheck = formatTime(earliest)
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -273,8 +283,6 @@ func (s *Server) runNow(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusAccepted)
 }
 
-// --- helpers ---
-
 func readTarget(w http.ResponseWriter, r *http.Request) (schemas.Target, bool) {
 	var in targetJSON
 	if !readJSON(w, r, &in) {
@@ -293,12 +301,10 @@ func readTarget(w http.ResponseWriter, r *http.Request) (schemas.Target, bool) {
 			return schemas.Target{}, false
 		}
 	}
-	return schemas.Target{Name: in.Name, Type: in.Type, Adress: in.Address, Timeout: d, MaxLatency: maxLatency}, true
+	return schemas.Target{Name: in.Name, Type: in.Type, Adress: in.Address, Timeout: d, MaxLatency: maxLatency,
+		ExpectStatus: in.ExpectStatus, ExpectText: in.ExpectText}, true
 }
 
-// requireJSON insists on a JSON content type. Browsers won't send that
-// cross-origin without a CORS preflight, which this server never approves,
-// so other websites can't make changes through the visitor's browser.
 func requireJSON(w http.ResponseWriter, r *http.Request) bool {
 	mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if mt != "application/json" {

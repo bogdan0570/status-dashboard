@@ -14,34 +14,34 @@ type Entry struct {
 	Up      bool
 	Status  int // HTTP status code, 0 for non-HTTP checks
 	Latency time.Duration
+	Loss    float64 // ping only: percent of packets lost
 	Err     string
 	Checked time.Time
 }
 
 // Store is safe for concurrent use.
 type Store struct {
-	mu        sync.RWMutex
-	history   map[string][]Entry // oldest first
-	lastRound time.Time
-	nextRound time.Time
-}
-
-// SetRounds records when the last check round finished and when the next one is due.
-func (s *Store) SetRounds(last, next time.Time) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.lastRound, s.nextRound = last, next
-}
-
-// Rounds returns the times set by SetRounds.
-func (s *Store) Rounds() (last, next time.Time) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.lastRound, s.nextRound
+	mu      sync.RWMutex
+	history map[string][]Entry   // oldest first
+	next    map[string]time.Time // when each target is checked next
 }
 
 func New() *Store {
-	return &Store{history: make(map[string][]Entry)}
+	return &Store{history: make(map[string][]Entry), next: make(map[string]time.Time)}
+}
+
+// SetNext records when the named target will be checked next.
+func (s *Store) SetNext(name string, t time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.next[name] = t
+}
+
+// Next returns when the named target will be checked next (zero if unknown).
+func (s *Store) Next(name string) time.Time {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.next[name]
 }
 
 // Record appends a result for the named target, dropping the oldest past HistorySize.
@@ -70,6 +70,7 @@ func (s *Store) Rename(oldName, newName string) {
 		delete(s.history, oldName)
 		s.history[newName] = h
 	}
+	delete(s.next, oldName)
 }
 
 // Delete forgets a target's history.
@@ -77,10 +78,10 @@ func (s *Store) Delete(name string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.history, name)
+	delete(s.next, name)
 }
 
-// Keep drops the history of every target not in names. It cleans up after a
-// check round that finished for a target deleted while it was running.
+// Keep drops the data of every target not in names.
 func (s *Store) Keep(names []string) {
 	keep := make(map[string]bool, len(names))
 	for _, n := range names {
@@ -91,6 +92,11 @@ func (s *Store) Keep(names []string) {
 	for n := range s.history {
 		if !keep[n] {
 			delete(s.history, n)
+		}
+	}
+	for n := range s.next {
+		if !keep[n] {
+			delete(s.next, n)
 		}
 	}
 }
