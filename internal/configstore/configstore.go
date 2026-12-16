@@ -22,10 +22,8 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-// DefaultInterval is used when config.yaml has no interval.
 const DefaultInterval = 20 * time.Second
 
-// DefaultTimeout is used for a target in objects.yaml that has no timeout.
 const DefaultTimeout = 5 * time.Second
 
 var (
@@ -33,7 +31,6 @@ var (
 	ErrExists   = errors.New("a target with that name already exists")
 )
 
-// ValidationError means the input was rejected; its message is safe to show to the user.
 type ValidationError struct{ Msg string }
 
 func (e *ValidationError) Error() string { return e.Msg }
@@ -42,24 +39,21 @@ func invalid(format string, a ...any) error {
 	return &ValidationError{Msg: fmt.Sprintf(format, a...)}
 }
 
-// Types lists the supported target types.
 var Types = []string{"http", "postgres", "redis", "ping"}
 
-// Store is safe for concurrent use.
 type Store struct {
-	mu           sync.RWMutex
+	mu           sync.RWMutex // concurent
 	targets      []schemas.Target
 	settings     schemas.Settings
 	targetsPath  string
 	settingsPath string
 
-	// wake is signalled when every target should be checked right away.
+	// ruleaza toate (din interfata)
 	wake chan struct{}
-	// changed is signalled when the targets or the interval change.
+	// target update
 	changed chan struct{}
 }
 
-// Load reads the targets file and the settings file.
 func Load(targetsPath, settingsPath string) (*Store, error) {
 	var cfg schemas.Config
 	if err := readYAML(targetsPath, &cfg); err != nil {
@@ -72,7 +66,6 @@ func Load(targetsPath, settingsPath string) (*Store, error) {
 	if settings.Interval <= 0 {
 		settings.Interval = DefaultInterval
 	}
-	// Without a timeout every check would fail at once, so use a default.
 	for i := range cfg.Targets {
 		if cfg.Targets[i].Timeout <= 0 {
 			log.Printf("target %q has no timeout, using %s", cfg.Targets[i].Name, DefaultTimeout)
@@ -89,33 +82,26 @@ func Load(targetsPath, settingsPath string) (*Store, error) {
 	}, nil
 }
 
-// Targets returns a copy of the current targets.
 func (s *Store) Targets() []schemas.Target {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return slices.Clone(s.targets)
 }
 
-// Interval returns how long the check loop waits between rounds.
 func (s *Store) Interval() time.Duration {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.settings.Interval
 }
 
-// Wake returns a channel that receives when every target should be checked now.
 func (s *Store) Wake() <-chan struct{} { return s.wake }
 
-// Changed returns a channel that receives when the targets or the interval change.
 func (s *Store) Changed() <-chan struct{} { return s.changed }
 
-// RunNow asks for every target to be checked right away.
 func (s *Store) RunNow() { signal(s.wake) }
 
 func (s *Store) notifyChanged() { signal(s.changed) }
 
-// signal sends on a 1-buffered channel without blocking; if a signal is
-// already pending, one is enough.
 func signal(c chan struct{}) {
 	select {
 	case c <- struct{}{}:
@@ -123,7 +109,6 @@ func signal(c chan struct{}) {
 	}
 }
 
-// Add appends a new target.
 func (s *Store) Add(t schemas.Target) error {
 	t = normalize(t)
 	if err := Validate(t); err != nil {
@@ -141,7 +126,6 @@ func (s *Store) Add(t schemas.Target) error {
 	return nil
 }
 
-// Update replaces the target called name. t.Name may differ to rename it.
 func (s *Store) Update(name string, t schemas.Target) error {
 	t = normalize(t)
 	if err := Validate(t); err != nil {
@@ -165,7 +149,6 @@ func (s *Store) Update(name string, t schemas.Target) error {
 	return nil
 }
 
-// Delete removes the target called name.
 func (s *Store) Delete(name string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -180,7 +163,6 @@ func (s *Store) Delete(name string) error {
 	return nil
 }
 
-// SetInterval changes the time between check rounds.
 func (s *Store) SetInterval(d time.Duration) error {
 	if d < time.Second || d > 24*time.Hour {
 		return invalid("interval must be between 1s and 24h")
@@ -193,12 +175,10 @@ func (s *Store) SetInterval(d time.Duration) error {
 		return err
 	}
 	s.settings = next
-	s.notifyChanged() // waiting checks reschedule with the new interval
+	s.notifyChanged()
 	return nil
 }
 
-// saveTargets writes targets to disk and only then makes them current,
-// so a failed write leaves the running config unchanged. Caller holds s.mu.
 func (s *Store) saveTargets(targets []schemas.Target) error {
 	if err := writeYAML(s.targetsPath, schemas.Config{Targets: targets}); err != nil {
 		return err
@@ -273,12 +253,9 @@ func Validate(t schemas.Target) error {
 	return nil
 }
 
-// DefaultExpectStatus is used for http targets without expectStatus.
 const DefaultExpectStatus = "200-399"
 
-// MatchStatus reports whether code is allowed by spec, a comma-separated list
-// of codes ("200"), ranges ("200-299") or classes ("2xx"). An empty spec
-// means DefaultExpectStatus. The error says what is wrong with spec.
+// Match cu ExpectedStatus
 func MatchStatus(spec string, code int) (bool, error) {
 	if strings.TrimSpace(spec) == "" {
 		spec = DefaultExpectStatus
@@ -324,8 +301,6 @@ func readYAML(path string, v any) error {
 	return yaml.Unmarshal(data, v)
 }
 
-// writeYAML writes to a temporary file and renames it over path, so a crash
-// mid-write never leaves a half-written config behind.
 func writeYAML(path string, v any) error {
 	var buf bytes.Buffer
 	enc := yaml.NewEncoder(&buf)

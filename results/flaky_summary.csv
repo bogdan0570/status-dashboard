@@ -1,0 +1,4 @@
+reset_percent,checks,failed,down_alerts_threshold3
+10,100,6,0
+30,100,30,3
+50,100,56,8

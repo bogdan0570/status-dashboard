@@ -59,16 +59,12 @@ func localOnly(next http.Handler) http.Handler {
 	})
 }
 
-// --- JSON shapes ---
-
 type targetJSON struct {
-	Name    string `json:"name"`
-	Type    string `json:"type"`
-	Address string `json:"address"`
-	Timeout string `json:"timeout"`
-	// MaxLatency is optional: "" means no latency alert.
-	MaxLatency string `json:"maxLatency,omitempty"`
-	// HTTP only, optional.
+	Name         string `json:"name"`
+	Type         string `json:"type"`
+	Address      string `json:"address"`
+	Timeout      string `json:"timeout"`
+	MaxLatency   string `json:"maxLatency,omitempty"`
 	ExpectStatus string `json:"expectStatus,omitempty"`
 	ExpectText   string `json:"expectText,omitempty"`
 }
@@ -77,7 +73,7 @@ type checkJSON struct {
 	Up        bool     `json:"up"`
 	Status    int      `json:"status,omitempty"`
 	LatencyMs float64  `json:"latencyMs"`
-	Loss      *float64 `json:"loss,omitempty"` // ping only: percent of packets lost
+	Loss      *float64 `json:"loss,omitempty"`
 	Error     string   `json:"error,omitempty"`
 	Checked   string   `json:"checked"`
 }
@@ -85,22 +81,22 @@ type checkJSON struct {
 type statusTargetJSON struct {
 	Name         string      `json:"name"`
 	Type         string      `json:"type"`
-	Address      string      `json:"address"` // password removed
+	Address      string      `json:"address"`
 	Timeout      string      `json:"timeout"`
 	MaxLatency   string      `json:"maxLatency,omitempty"`
-	MaxLatencyMs float64     `json:"maxLatencyMs,omitempty"` // same limit, for the chart
+	MaxLatencyMs float64     `json:"maxLatencyMs,omitempty"`
 	ExpectStatus string      `json:"expectStatus,omitempty"`
 	ExpectText   string      `json:"expectText,omitempty"`
 	NextCheck    string      `json:"nextCheck,omitempty"`
-	State        string      `json:"state"` // up, slow, down or pending
+	State        string      `json:"state"` // up, slow, down, pending
 	Last         *checkJSON  `json:"last,omitempty"`
-	Uptime       *float64    `json:"uptime,omitempty"` // percent over History
+	Uptime       *float64    `json:"uptime,omitempty"`
 	History      []checkJSON `json:"history"`
 }
 
 type statusJSON struct {
 	Interval  string             `json:"interval"`
-	NextCheck string             `json:"nextCheck,omitempty"` // the earliest next check of any target
+	NextCheck string             `json:"nextCheck,omitempty"`
 	Targets   []statusTargetJSON `json:"targets"`
 }
 

@@ -58,7 +58,18 @@ func main() {
 	}
 	alerter := alerts.New(3)
 
+	// Continue from the last save, then keep saving while running.
+	loadState(cfg, results, alerter)
+	go runSaver(ctx, results, alerter)
+
 	NewScheduler(cfg, results, alerter, messager).Run(ctx)
+
+	// The checks have stopped, so this save holds the final state.
+	if err := saveState(results, alerter); err != nil {
+		log.Printf("saving state on exit: %v", err)
+	} else {
+		log.Printf("state saved to %s", statePath)
+	}
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

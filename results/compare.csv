@@ -1,0 +1,8 @@
+target,tool,injected_ms,tool_ms,monitor_ms,samples
+Nginx,curl,0,5.99,2.7,20
+Postgres,pg_isready,0,59.36,17.12,20
+Postgres,psql,0,61.36,17.12,20
+Nginx,curl,100,111.0,108.86,20
+Postgres,pg_isready,100,252.48,431.69,20
+Postgres,psql,100,591.68,431.69,20
+Google DNS,ping,0,51.527,52.95,20

@@ -126,3 +126,37 @@ func (a *Alerter) Forget(name string) {
 	defer a.mu.Unlock()
 	delete(a.states, name)
 }
+
+// TargetState is the saved form of one target's alert state.
+type TargetState struct {
+	Fails     int       `json:"fails"`
+	AlertSent bool      `json:"alertSent"`
+	DownSince time.Time `json:"downSince"`
+	SlowCount int       `json:"slowCount"`
+	SlowSent  bool      `json:"slowSent"`
+	SlowSince time.Time `json:"slowSince"`
+}
+
+// Snapshot returns the alert state of every target, for saving to disk.
+func (a *Alerter) Snapshot() map[string]TargetState {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := make(map[string]TargetState, len(a.states))
+	for name, s := range a.states {
+		out[name] = TargetState{Fails: s.fails, AlertSent: s.alertSent, DownSince: s.downSince,
+			SlowCount: s.slowCount, SlowSent: s.slowSent, SlowSince: s.slowSince}
+	}
+	return out
+}
+
+// Restore replaces the alert state with a saved one, so a target that was
+// already DOWN before a restart does not get a second DOWN alert.
+func (a *Alerter) Restore(states map[string]TargetState) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.states = make(map[string]*state, len(states))
+	for name, t := range states {
+		a.states[name] = &state{fails: t.Fails, alertSent: t.AlertSent, downSince: t.DownSince,
+			slowCount: t.SlowCount, slowSent: t.SlowSent, slowSince: t.SlowSince}
+	}
+}

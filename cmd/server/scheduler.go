@@ -11,24 +11,21 @@ import (
 	"github.com/bogdan0570/status-dashboard/internal/store"
 )
 
-// Scheduler runs one goroutine per target. Each target is checked on its own
-// timer, so a slow or hanging target never delays the others.
 type Scheduler struct {
 	cfg      *configstore.Store
 	results  *store.Store
 	alerter  *alerts.Alerter
-	messager *Messager // nil when Discord alerts are off
+	messager *Messager
 
-	workers map[string]*worker // by target name; only used by Run's goroutine
+	workers map[string]*worker
 }
 
-// worker is the goroutine that checks one target.
 type worker struct {
 	target     schemas.Target
 	cancel     context.CancelFunc
-	done       chan struct{} // closed when the goroutine has exited
-	runNow     chan struct{} // check right away
-	reschedule chan struct{} // the interval changed: recompute the wait
+	done       chan struct{}
+	runNow     chan struct{}
+	reschedule chan struct{}
 }
 
 func NewScheduler(cfg *configstore.Store, results *store.Store, alerter *alerts.Alerter, messager *Messager) *Scheduler {
@@ -36,8 +33,6 @@ func NewScheduler(cfg *configstore.Store, results *store.Store, alerter *alerts.
 		workers: map[string]*worker{}}
 }
 
-// Run starts a worker for every target and keeps the workers in step with
-// the config until ctx is cancelled.
 func (s *Scheduler) Run(ctx context.Context) {
 	s.sync(ctx)
 	for {
@@ -49,7 +44,7 @@ func (s *Scheduler) Run(ctx context.Context) {
 			return
 		case <-s.cfg.Changed():
 			s.sync(ctx)
-		case <-s.cfg.Wake(): // "Run now" in the dashboard
+		case <-s.cfg.Wake():
 			for _, w := range s.workers {
 				poke(w.runNow)
 			}
@@ -78,7 +73,7 @@ func (s *Scheduler) sync(ctx context.Context) {
 		case t != w.target: // edited: restart so it is checked with the new settings
 			w.stop()
 			delete(s.workers, name)
-		default: // unchanged, but the interval may have changed
+		default:
 			poke(w.reschedule)
 		}
 	}
@@ -103,13 +98,11 @@ func (s *Scheduler) start(parent context.Context, t schemas.Target) *worker {
 	return w
 }
 
-// stop cancels the worker (and its check in progress) and waits for it to exit.
 func (w *worker) stop() {
 	w.cancel()
 	<-w.done
 }
 
-// loop checks the target, waits for the interval, and repeats.
 func (s *Scheduler) loop(ctx context.Context, w *worker) {
 	defer close(w.done)
 	for {
@@ -118,8 +111,6 @@ func (s *Scheduler) loop(ctx context.Context, w *worker) {
 
 	wait:
 		for {
-			// The interval counts from the start of the check, so checks keep
-			// a steady rhythm; read it each time in case it was changed.
 			next := started.Add(s.cfg.Interval())
 			s.results.SetNext(w.target.Name, next)
 			timer := time.NewTimer(time.Until(next))
@@ -128,7 +119,7 @@ func (s *Scheduler) loop(ctx context.Context, w *worker) {
 				timer.Stop()
 				return
 			case <-w.reschedule:
-				timer.Stop() // recompute next with the new interval
+				timer.Stop()
 			case <-w.runNow:
 				timer.Stop()
 				break wait
@@ -139,12 +130,9 @@ func (s *Scheduler) loop(ctx context.Context, w *worker) {
 	}
 }
 
-// check runs one check and records the result and any alerts.
 func (s *Scheduler) check(ctx context.Context, t schemas.Target) {
 	r := makeCheck(ctx, t)
 	if ctx.Err() != nil {
-		// The worker was stopped mid-check (target edited or deleted, or
-		// shutdown): the result is meaningless, so drop it.
 		return
 	}
 
@@ -182,7 +170,6 @@ func (s *Scheduler) check(ctx context.Context, t schemas.Target) {
 	})
 }
 
-// poke sends on a 1-buffered channel without blocking; one pending signal is enough.
 func poke(c chan struct{}) {
 	select {
 	case c <- struct{}{}:
